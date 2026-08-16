@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 )
 
@@ -15,6 +16,8 @@ type MockServer struct {
 	mu        sync.Mutex
 	decisions map[ID]Decision
 	pushes    map[ID]mockPush
+	accepted  []PulledTransaction
+	seenTx    map[ID]bool
 	onPush    func(PushRequest)
 }
 
@@ -25,7 +28,7 @@ type mockPush struct {
 
 // NewMockServer constructs an accepting mock server.
 func NewMockServer() *MockServer {
-	return &MockServer{decisions: make(map[ID]Decision), pushes: make(map[ID]mockPush)}
+	return &MockServer{decisions: make(map[ID]Decision), pushes: make(map[ID]mockPush), seenTx: make(map[ID]bool)}
 }
 
 // SetDecision sets a transaction verdict for pushes not processed yet.
@@ -92,9 +95,47 @@ func (server *MockServer) Push(ctx context.Context, request PushRequest) (PushRe
 			decision = DecisionAccept
 		}
 		response.Results = append(response.Results, TransactionResult{TransactionID: transaction.ID, Decision: decision})
+		if decision == DecisionAccept && !server.seenTx[transaction.ID] {
+			server.seenTx[transaction.ID] = true
+			cursor := strconv.Itoa(len(server.accepted) + 1)
+			server.accepted = append(server.accepted, PulledTransaction{Cursor: cursor, Transaction: clonePushTransaction(transaction)})
+		}
 	}
 	server.pushes[request.PushID] = mockPush{digest: digest, response: clonePushResponse(response)}
 	return response, nil
+}
+
+// Pull returns accepted transactions after the requested cursor.
+func (server *MockServer) Pull(ctx context.Context, request PullRequest) (PullBatch, error) {
+	if err := ctx.Err(); err != nil {
+		return PullBatch{}, err
+	}
+	start := 0
+	var err error
+	if request.Cursor != "" {
+		start, err = strconv.Atoi(request.Cursor)
+		if err != nil || start < 0 {
+			return PullBatch{}, fmt.Errorf("clastkv mock: invalid cursor %q", request.Cursor)
+		}
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if start > len(server.accepted) {
+		return PullBatch{}, fmt.Errorf("clastkv mock: cursor %q is ahead", request.Cursor)
+	}
+	batch := PullBatch{AfterCursor: request.Cursor}
+	for _, pulled := range server.accepted[start:] {
+		batch.Transactions = append(batch.Transactions, PulledTransaction{
+			Cursor: pulled.Cursor, Transaction: clonePushTransaction(pulled.Transaction),
+		})
+	}
+	return batch, nil
+}
+
+func clonePushTransaction(transaction PushTransaction) PushTransaction {
+	cloned := transaction
+	cloned.Entries = append([]Entry(nil), transaction.Entries...)
+	return cloned
 }
 
 func clonePushResponse(response PushResponse) PushResponse {

@@ -57,6 +57,8 @@ var (
 	ErrIncompatibleSchema = errors.New("clastkv: incompatible database schema")
 	ErrInvalidPushResult  = errors.New("clastkv: invalid push result")
 	ErrPushIDReuse        = errors.New("clastkv: push id reused with different content")
+	ErrInvalidPullResult  = errors.New("clastkv: invalid pull result")
+	ErrMergeInconsistent  = errors.New("clastkv: inconsistent remote transaction")
 )
 
 // VersionConflictError reports an optimistic concurrency check failure.
@@ -98,6 +100,7 @@ type Entry struct {
 	ConflictTo      *ID
 	ConflictFromVer *int64
 	ConflictToVer   *int64
+	VisibleNodeID   *ID
 }
 
 // Commit is the result of a successful atomic local write.
@@ -150,4 +153,44 @@ type PushResult struct {
 // PushService is implemented by a remote service or MockServer.
 type PushService interface {
 	Push(ctx context.Context, request PushRequest) (PushResponse, error)
+}
+
+// PullRequest asks for accepted remote transactions after Cursor.
+type PullRequest struct {
+	ClientID string `json:"client_id"`
+	Cursor   string `json:"cursor"`
+}
+
+// PulledTransaction couples one accepted transaction with its server cursor.
+type PulledTransaction struct {
+	Cursor      string          `json:"cursor"`
+	Transaction PushTransaction `json:"transaction"`
+}
+
+// PullBatch is downloaded data which is invisible until Merge succeeds.
+type PullBatch struct {
+	AfterCursor  string              `json:"after_cursor"`
+	Transactions []PulledTransaction `json:"transactions"`
+}
+
+// PullService supplies accepted transactions in server order.
+type PullService interface {
+	Pull(ctx context.Context, request PullRequest) (PullBatch, error)
+}
+
+// MergeResult describes the processed prefix of a PullBatch.
+type MergeResult struct {
+	Processed          int
+	Merged             int
+	Ignored            int
+	Cursor             string
+	Blocked            bool
+	BlockedTransaction *ID
+}
+
+// SyncResult combines a push finalization and a merge committed in the same
+// SQLite transaction.
+type SyncResult struct {
+	Push  PushResult
+	Merge MergeResult
 }
